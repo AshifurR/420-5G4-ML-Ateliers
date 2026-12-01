@@ -40,18 +40,46 @@ def charger_livres(chemin):
     return livres
 
 
+@dataclass(frozen=True)
+class Utilisateur:
+    nom: str
+    identifiant: str
+    emprunts: str = ""
+
+
+def charger_utilisateurs(chemin):
+    try:
+        lignes = chemin.read_text(encoding="utf-8-sig").splitlines()
+    except FileNotFoundError:
+        return []
+    utilisateurs = []
+    for numero, ligne in enumerate(lignes, 1):
+        if not ligne.strip():
+            continue
+        champs = ligne.split("|")
+        if len(champs) not in (2, 3) or not all(champs[:2]):
+            raise ValueError(f"Enregistrement invalide à la ligne {numero} de {chemin}.")
+        utilisateurs.append(Utilisateur(*champs))
+    return utilisateurs
+
+
 def sauvegarder_livres(chemin, livres):
+    lignes = (
+        f"{livre.titre}|{livre.auteur}|{livre.isbn}|{int(livre.disponible)}|{livre.emprunteur}"
+        for livre in livres
+    )
+    sauvegarder_lignes(chemin, lignes)
+
+
+def sauvegarder_lignes(chemin, lignes):
     temporaire = None
     try:
         with NamedTemporaryFile(
             mode="w", encoding="utf-8", newline="\n", dir=chemin.parent, delete=False
         ) as fichier:
             temporaire = Path(fichier.name)
-            for livre in livres:
-                statut = "1" if livre.disponible else "0"
-                fichier.write(
-                    f"{livre.titre}|{livre.auteur}|{livre.isbn}|{statut}|{livre.emprunteur}\n"
-                )
+            for ligne in lignes:
+                fichier.write(ligne + "\n")
         temporaire.replace(chemin)
     finally:
         if temporaire is not None:
@@ -83,6 +111,9 @@ class EcranLivres(ctk.CTk):
         self.livres = livres
         self.chemin = chemin
         self.modifie = False
+        self.utilisateurs_modifies = False
+        self.chemin_utilisateurs = chemin.with_name("users.txt")
+        self.page_utilisateurs = None
         self.colonne_tri = None
         self.tri_descendant = False
         self.lignes = {}
@@ -93,6 +124,7 @@ class EcranLivres(ctk.CTk):
         self.creer_navigation()
 
         contenu = ctk.CTkFrame(self, fg_color="transparent")
+        self.page_livres = contenu
         contenu.grid(row=0, column=1, sticky="nsew", padx=18, pady=22)
         contenu.grid_columnconfigure(0, weight=1)
         contenu.grid_rowconfigure(3, weight=1)
@@ -113,7 +145,12 @@ class EcranLivres(ctk.CTk):
         self.filtre.set(TOUS)
         self.filtre.grid(row=2, column=0, sticky="w", pady=(20, 16))
 
-        self.creer_tableau(contenu)
+        self.tableau = self.creer_tableau(
+            contenu, 3, (("Titre", 250, 125), ("Auteur", 220, 120),
+                         ("ISBN", 180, 130), ("Statut", 120, 95))
+        )
+        for colonne in ("Titre", "Auteur"):
+            self.tableau.heading(colonne, command=lambda nom=colonne: self.trier(nom))
         pied = ctk.CTkFrame(contenu, fg_color="transparent")
         pied.grid(row=4, column=0, sticky="ew", pady=(14, 0))
         self.compteur = ctk.CTkLabel(pied, text_color=TEXT, font=ctk.CTkFont(size=15))
@@ -141,13 +178,83 @@ class EcranLivres(ctk.CTk):
         ctk.CTkLabel(navigation, text="Bibliothèque\npersonnelle", justify="left",
                      text_color="white", font=ctk.CTkFont(size=22, weight="bold")).pack(
                          anchor="w", padx=16, pady=(22, 24))
-        self.bouton(navigation, "Livres", fg_color=ACTIVE, anchor="w",
-                    command=self.reinitialiser).pack(fill="x", padx=8, pady=4)
-        for rubrique in ("Utilisateurs", "Emprunts et retours", "Statistiques", "Sauvegardes"):
+        self.nav_livres = self.bouton(
+            navigation, "Livres", fg_color=ACTIVE, anchor="w", command=self.afficher_livres
+        )
+        self.nav_livres.pack(fill="x", padx=8, pady=4)
+        self.nav_utilisateurs = self.bouton(
+            navigation, "Utilisateurs", fg_color="#303e58", anchor="w",
+            command=self.afficher_utilisateurs,
+        )
+        self.nav_utilisateurs.pack(fill="x", padx=8, pady=4)
+        for rubrique in ("Emprunts et retours", "Statistiques", "Sauvegardes"):
             self.bouton(navigation, rubrique, fg_color="#303e58", anchor="w",
                         state="disabled").pack(fill="x", padx=8, pady=4)
         self.bouton(navigation, "Quitter", command=self.quitter, fg_color="#394760",
                     anchor="w").pack(side="bottom", fill="x", padx=8, pady=16)
+
+    def afficher_livres(self):
+        if self.page_utilisateurs is not None and self.page_utilisateurs.grid_info():
+            self.page_utilisateurs.grid_remove()
+            self.page_livres.grid()
+        else:
+            self.reinitialiser()
+        self.title("Bibliothèque personnelle — Livres")
+        self.nav_livres.configure(fg_color=ACTIVE)
+        self.nav_utilisateurs.configure(fg_color="#303e58")
+
+    def afficher_utilisateurs(self):
+        if self.page_utilisateurs is None:
+            try:
+                self.utilisateurs = charger_utilisateurs(self.chemin_utilisateurs)
+            except (OSError, ValueError) as erreur:
+                messagebox.showerror("Utilisateurs indisponibles", str(erreur), parent=self)
+                return
+            self.creer_page_utilisateurs()
+        self.page_livres.grid_remove()
+        self.page_utilisateurs.grid(row=0, column=1, sticky="nsew", padx=18, pady=22)
+        self.title("Bibliothèque personnelle — Utilisateurs")
+        self.nav_livres.configure(fg_color="#303e58")
+        self.nav_utilisateurs.configure(fg_color=ACTIVE)
+
+    def creer_page_utilisateurs(self):
+        page = ctk.CTkFrame(self, fg_color="transparent")
+        self.page_utilisateurs = page
+        page.grid_columnconfigure(0, weight=1)
+        page.grid_rowconfigure(1, weight=1)
+
+        en_tete = ctk.CTkFrame(page, fg_color="transparent")
+        en_tete.grid(row=0, column=0, sticky="ew", pady=(0, 22))
+        ctk.CTkLabel(en_tete, text="Utilisateurs", text_color=TEXT,
+                     font=ctk.CTkFont(size=38, weight="bold")).pack(side="left")
+        self.bouton(en_tete, "+ Ajouter un utilisateur",
+                    command=self.ouvrir_ajout_utilisateur).pack(side="right")
+        self.tableau_utilisateurs = self.creer_tableau(
+            page, 1, (("Nom", 450, 160), ("ID utilisateur", 250, 120))
+        )
+        self.actualiser_utilisateurs()
+
+    def actualiser_utilisateurs(self):
+        tableau = self.tableau_utilisateurs
+        tableau.delete(*tableau.get_children())
+        for utilisateur in self.utilisateurs:
+            tableau.insert("", "end", values=(utilisateur.nom, utilisateur.identifiant))
+
+    def ouvrir_ajout_utilisateur(self):
+        def ajouter(nom, identifiant):
+            if not nom or not identifiant:
+                return "Renseigne le nom et l’ID utilisateur."
+            if any(caractere in nom or caractere in identifiant for caractere in "|\r\n"):
+                return "Les champs ne peuvent contenir ni barre verticale ni saut de ligne."
+            if any(utilisateur.identifiant == identifiant for utilisateur in self.utilisateurs):
+                return "Cet ID utilisateur existe déjà."
+            self.utilisateurs.append(Utilisateur(nom, identifiant))
+            self.utilisateurs_modifies = True
+            self.actualiser_utilisateurs()
+            self.tableau_utilisateurs.yview_moveto(1)
+            return None
+
+        self.ouvrir_formulaire("Ajouter un utilisateur", ("Nom", "ID utilisateur"), ajouter)
 
     def creer_recherche(self, parent):
         barre = ctk.CTkFrame(parent, fg_color="#f8f9fb", border_width=1, border_color=BORDER)
@@ -170,43 +277,61 @@ class EcranLivres(ctk.CTk):
                     fg_color=GRAY, hover_color=BORDER, text_color=TEXT).grid(
                         row=0, column=3, padx=(0, 12), pady=12)
 
-    def creer_tableau(self, parent):
+    def creer_tableau(self, parent, ligne, colonnes):
         cadre = ctk.CTkFrame(parent, fg_color="white", border_color=BORDER, border_width=1)
-        cadre.grid(row=3, column=0, sticky="nsew")
+        cadre.grid(row=ligne, column=0, sticky="nsew")
         cadre.grid_columnconfigure(0, weight=1)
         cadre.grid_rowconfigure(0, weight=1)
 
         style = ttk.Style(self)
         style.theme_use("clam")
-        style.configure("Livres.Treeview", background="white", fieldbackground="white",
+        style.configure("Bibliotheque.Treeview", background="white", fieldbackground="white",
                         foreground=TEXT, rowheight=36, font=("Segoe UI", 11),
                         borderwidth=0)
-        style.configure("Livres.Treeview.Heading", background=GRAY, foreground=TEXT,
+        style.configure("Bibliotheque.Treeview.Heading", background=GRAY, foreground=TEXT,
                         font=("Segoe UI", 11, "bold"), padding=(8, 10))
-        style.map("Livres.Treeview", background=[("selected", "#cbdcf7")],
+        style.map("Bibliotheque.Treeview", background=[("selected", "#cbdcf7")],
                   foreground=[("selected", TEXT)])
-        colonnes = ("Titre", "Auteur", "ISBN", "Statut")
-        self.tableau = ttk.Treeview(cadre, columns=colonnes, show="headings",
-                                    selectmode="browse", style="Livres.Treeview")
-        for colonne, largeur, minimum in zip(colonnes, (250, 220, 180, 120), (125, 120, 130, 95)):
-            self.tableau.heading(colonne, text=colonne, anchor="w")
-            if colonne in ("Titre", "Auteur"):
-                self.tableau.heading(colonne, command=lambda nom=colonne: self.trier(nom))
-            self.tableau.column(colonne, width=largeur, minwidth=minimum, anchor="w")
-        self.tableau.grid(row=0, column=0, sticky="nsew", padx=(1, 0), pady=1)
-        barre = ctk.CTkScrollbar(cadre, command=self.tableau.yview, fg_color="white")
+        tableau = ttk.Treeview(
+            cadre, columns=[nom for nom, _, _ in colonnes], show="headings",
+            selectmode="browse", style="Bibliotheque.Treeview",
+        )
+        for nom, largeur, minimum in colonnes:
+            tableau.heading(nom, text=nom, anchor="w")
+            tableau.column(nom, width=largeur, minwidth=minimum, anchor="w")
+        tableau.grid(row=0, column=0, sticky="nsew", padx=(1, 0), pady=1)
+        barre = ctk.CTkScrollbar(cadre, command=tableau.yview, fg_color="white")
         barre.grid(row=0, column=1, sticky="ns", padx=(0, 2), pady=2)
-        self.tableau.configure(yscrollcommand=barre.set)
+        tableau.configure(yscrollcommand=barre.set)
+        return tableau
 
     def ouvrir_ajout(self):
+        def ajouter(titre, auteur, isbn):
+            if not all((titre, auteur, isbn)):
+                return "Renseigne le titre, l’auteur et l’ISBN."
+            if any(caractere in valeur for valeur in (titre, auteur, isbn)
+                   for caractere in "|\r\n"):
+                return "Les champs ne peuvent pas contenir de barre verticale."
+            cle_isbn = isbn.replace("-", "").replace(" ", "").casefold()
+            if any(livre.isbn.replace("-", "").replace(" ", "").casefold() == cle_isbn
+                   for livre in self.livres):
+                return "Un livre possède déjà cet ISBN."
+            self.livres.append(Livre(titre, auteur, isbn, True))
+            self.modifie = True
+            self.reinitialiser()
+            return None
+
+        self.ouvrir_formulaire("Ajouter un livre", ("Titre", "Auteur", "ISBN"), ajouter)
+
+    def ouvrir_formulaire(self, titre, libelles, ajouter):
         dialogue = ctk.CTkToplevel(self)
-        dialogue.title("Ajouter un livre")
+        dialogue.title(titre)
         dialogue.transient(self)
         dialogue.resizable(False, False)
         formulaire = ctk.CTkFrame(dialogue, fg_color="transparent")
         formulaire.pack(padx=20, pady=16)
         champs = []
-        for libelle in ("Titre", "Auteur", "ISBN"):
+        for libelle in libelles:
             ctk.CTkLabel(formulaire, text=libelle).pack(anchor="w")
             entree = ctk.CTkEntry(formulaire, width=320)
             entree.pack(pady=(0, 10))
@@ -216,23 +341,11 @@ class EcranLivres(ctk.CTk):
         erreur.pack(fill="x")
 
         def valider(_evenement=None):
-            titre, auteur, isbn = (champ.get().strip() for champ in champs)
-            if not all((titre, auteur, isbn)):
-                erreur.configure(text="Renseigne le titre, l’auteur et l’ISBN.")
+            message = ajouter(*(champ.get().strip() for champ in champs))
+            if message:
+                erreur.configure(text=message)
                 return
-            if any(caractere in valeur for valeur in (titre, auteur, isbn)
-                   for caractere in "|\r\n"):
-                erreur.configure(text="Les champs ne peuvent pas contenir de barre verticale.")
-                return
-            cle_isbn = isbn.replace("-", "").replace(" ", "").casefold()
-            if any(livre.isbn.replace("-", "").replace(" ", "").casefold() == cle_isbn
-                   for livre in self.livres):
-                erreur.configure(text="Un livre possède déjà cet ISBN.")
-                return
-            self.livres.append(Livre(titre, auteur, isbn, True))
-            self.modifie = True
             dialogue.destroy()
-            self.reinitialiser()
 
         actions = ctk.CTkFrame(formulaire, fg_color="transparent")
         actions.pack(fill="x", pady=(8, 0))
@@ -266,12 +379,20 @@ class EcranLivres(ctk.CTk):
             self.actualiser()
 
     def quitter(self):
-        if self.modifie:
-            try:
+        try:
+            if self.modifie:
                 sauvegarder_livres(self.chemin, self.livres)
-            except OSError as erreur:
-                messagebox.showerror("Sauvegarde impossible", str(erreur), parent=self)
-                return
+                self.modifie = False
+            if self.utilisateurs_modifies:
+                lignes = (
+                    f"{utilisateur.nom}|{utilisateur.identifiant}|{utilisateur.emprunts}"
+                    for utilisateur in self.utilisateurs
+                )
+                sauvegarder_lignes(self.chemin_utilisateurs, lignes)
+                self.utilisateurs_modifies = False
+        except OSError as erreur:
+            messagebox.showerror("Sauvegarde impossible", str(erreur), parent=self)
+            return
         self.destroy()
 
     def trier(self, colonne):
