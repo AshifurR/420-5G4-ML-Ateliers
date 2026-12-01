@@ -1,4 +1,4 @@
-﻿import argparse
+import argparse
 from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -119,6 +119,7 @@ class EcranLivres(ctk.CTk):
         self.chemin_utilisateurs = chemin.with_name("users.txt")
         self.page_utilisateurs = None
         self.page_emprunts = None
+        self.page_statistiques = None
         self.utilisateurs = None
         self.colonne_tri = None
         self.tri_descendant = False
@@ -198,19 +199,25 @@ class EcranLivres(ctk.CTk):
             command=self.afficher_emprunts,
         )
         self.nav_emprunts.pack(fill="x", padx=8, pady=4)
-        for rubrique in ("Statistiques", "Sauvegardes"):
-            self.bouton(navigation, rubrique, fg_color="#303e58", anchor="w",
-                        state="disabled").pack(fill="x", padx=8, pady=4)
+        self.nav_statistiques = self.bouton(
+            navigation, "Statistiques", fg_color="#303e58", anchor="w",
+            command=self.afficher_statistiques,
+        )
+        self.nav_statistiques.pack(fill="x", padx=8, pady=4)
+        self.bouton(navigation, "Sauvegardes", fg_color="#303e58", anchor="w",
+                    state="disabled").pack(fill="x", padx=8, pady=4)
         self.bouton(navigation, "Quitter", command=self.quitter, fg_color="#394760",
                     anchor="w").pack(side="bottom", fill="x", padx=8, pady=16)
 
     def afficher_page(self, page, bouton, titre):
-        for cadre in (self.page_livres, self.page_utilisateurs, self.page_emprunts):
+        for cadre in (self.page_livres, self.page_utilisateurs, self.page_emprunts,
+                       self.page_statistiques):
             if cadre is not None and cadre is not page:
                 cadre.grid_remove()
         page.grid(row=0, column=1, sticky="nsew", padx=18, pady=22)
         self.title(f"Bibliothèque personnelle — {titre}")
-        for navigation in (self.nav_livres, self.nav_utilisateurs, self.nav_emprunts):
+        for navigation in (self.nav_livres, self.nav_utilisateurs, self.nav_emprunts,
+                            self.nav_statistiques):
             navigation.configure(fg_color=ACTIVE if navigation is bouton else "#303e58")
 
     def afficher_livres(self):
@@ -233,6 +240,46 @@ class EcranLivres(ctk.CTk):
         if self.page_utilisateurs is None:
             self.creer_page_utilisateurs()
         self.afficher_page(self.page_utilisateurs, self.nav_utilisateurs, "Utilisateurs")
+
+    def afficher_statistiques(self):
+        if not self.initialiser_utilisateurs():
+            return
+
+        if self.page_statistiques is None:
+            self.creer_page_statistiques()
+
+        total_livres = len(self.livres)
+        disponibles = sum(livre.disponible for livre in self.livres)
+        valeurs = (total_livres, disponibles, total_livres - disponibles, len(self.utilisateurs))
+        for compteur, valeur in zip(self.compteurs_statistiques, valeurs):
+            compteur.configure(text=str(valeur))
+
+        self.afficher_page(self.page_statistiques, self.nav_statistiques, "Statistiques")
+
+    def creer_page_statistiques(self):
+        page = ctk.CTkFrame(self, fg_color="transparent")
+        self.page_statistiques = page
+        page.grid_columnconfigure((0, 1), weight=1, uniform="statistiques")
+        ctk.CTkLabel(
+            page, text="Statistiques", text_color=TEXT,
+            font=ctk.CTkFont(size=38, weight="bold"),
+        ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 22))
+
+        libelles = ("Total des livres", "Livres disponibles", "Livres empruntés",
+                    "Total des utilisateurs")
+        self.compteurs_statistiques = []
+        for index, libelle in enumerate(libelles):
+            ligne, colonne = divmod(index, 2)
+            carte = ctk.CTkFrame(page, fg_color="#f8f9fb", border_width=1, border_color=BORDER)
+            carte.grid(row=ligne + 1, column=colonne, sticky="ew", pady=(0, 16),
+                       padx=(0, 8) if colonne == 0 else (8, 0))
+            ctk.CTkLabel(carte, text=libelle, text_color=TEXT,
+                         font=ctk.CTkFont(size=16, weight="bold")).pack(
+                             anchor="w", padx=18, pady=(14, 0))
+            compteur = ctk.CTkLabel(carte, text="", text_color=NAVY,
+                                    font=ctk.CTkFont(size=36, weight="bold"))
+            compteur.pack(anchor="w", padx=18, pady=(2, 14))
+            self.compteurs_statistiques.append(compteur)
 
     def afficher_emprunts(self):
         if not self.initialiser_utilisateurs():
