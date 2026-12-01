@@ -1,5 +1,5 @@
 ﻿import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from tkinter import messagebox, ttk
@@ -93,6 +93,10 @@ def normaliser(texte):
     )
 
 
+def normaliser_isbn(isbn):
+    return isbn.replace("-", "").replace(" ", "").casefold()
+
+
 def filtrer_livres(livres, champ, recherche, disponibles):
     terme = normaliser(recherche.strip())
     return [
@@ -114,6 +118,8 @@ class EcranLivres(ctk.CTk):
         self.utilisateurs_modifies = False
         self.chemin_utilisateurs = chemin.with_name("users.txt")
         self.page_utilisateurs = None
+        self.page_emprunts = None
+        self.utilisateurs = None
         self.colonne_tri = None
         self.tri_descendant = False
         self.lignes = {}
@@ -187,35 +193,143 @@ class EcranLivres(ctk.CTk):
             command=self.afficher_utilisateurs,
         )
         self.nav_utilisateurs.pack(fill="x", padx=8, pady=4)
-        for rubrique in ("Emprunts et retours", "Statistiques", "Sauvegardes"):
+        self.nav_emprunts = self.bouton(
+            navigation, "Emprunts et retours", fg_color="#303e58", anchor="w",
+            command=self.afficher_emprunts,
+        )
+        self.nav_emprunts.pack(fill="x", padx=8, pady=4)
+        for rubrique in ("Statistiques", "Sauvegardes"):
             self.bouton(navigation, rubrique, fg_color="#303e58", anchor="w",
                         state="disabled").pack(fill="x", padx=8, pady=4)
         self.bouton(navigation, "Quitter", command=self.quitter, fg_color="#394760",
                     anchor="w").pack(side="bottom", fill="x", padx=8, pady=16)
 
-    def afficher_livres(self):
-        if self.page_utilisateurs is not None and self.page_utilisateurs.grid_info():
-            self.page_utilisateurs.grid_remove()
-            self.page_livres.grid()
-        else:
-            self.reinitialiser()
-        self.title("Bibliothèque personnelle — Livres")
-        self.nav_livres.configure(fg_color=ACTIVE)
-        self.nav_utilisateurs.configure(fg_color="#303e58")
+    def afficher_page(self, page, bouton, titre):
+        for cadre in (self.page_livres, self.page_utilisateurs, self.page_emprunts):
+            if cadre is not None and cadre is not page:
+                cadre.grid_remove()
+        page.grid(row=0, column=1, sticky="nsew", padx=18, pady=22)
+        self.title(f"Bibliothèque personnelle — {titre}")
+        for navigation in (self.nav_livres, self.nav_utilisateurs, self.nav_emprunts):
+            navigation.configure(fg_color=ACTIVE if navigation is bouton else "#303e58")
 
-    def afficher_utilisateurs(self):
-        if self.page_utilisateurs is None:
+    def afficher_livres(self):
+        if self.page_livres.grid_info():
+            self.reinitialiser()
+        self.afficher_page(self.page_livres, self.nav_livres, "Livres")
+
+    def initialiser_utilisateurs(self):
+        if self.utilisateurs is None:
             try:
                 self.utilisateurs = charger_utilisateurs(self.chemin_utilisateurs)
             except (OSError, ValueError) as erreur:
                 messagebox.showerror("Utilisateurs indisponibles", str(erreur), parent=self)
-                return
+                return False
+        return True
+
+    def afficher_utilisateurs(self):
+        if not self.initialiser_utilisateurs():
+            return
+        if self.page_utilisateurs is None:
             self.creer_page_utilisateurs()
-        self.page_livres.grid_remove()
-        self.page_utilisateurs.grid(row=0, column=1, sticky="nsew", padx=18, pady=22)
-        self.title("Bibliothèque personnelle — Utilisateurs")
-        self.nav_livres.configure(fg_color="#303e58")
-        self.nav_utilisateurs.configure(fg_color=ACTIVE)
+        self.afficher_page(self.page_utilisateurs, self.nav_utilisateurs, "Utilisateurs")
+
+    def afficher_emprunts(self):
+        if not self.initialiser_utilisateurs():
+            return
+        if self.page_emprunts is None:
+            page = ctk.CTkFrame(self, fg_color="transparent")
+            self.page_emprunts = page
+            page.grid_columnconfigure((0, 1), weight=1, uniform="formulaires")
+            ctk.CTkLabel(
+                page, text="Emprunts et retours", text_color=TEXT,
+                font=ctk.CTkFont(size=38, weight="bold"),
+            ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 22))
+            self.creer_formulaire_pret(
+                page, 0, "Emprunter", ("ISBN", "ID utilisateur"), self.emprunter,
+                "Emprunt enregistré.",
+            )
+            self.creer_formulaire_pret(
+                page, 1, "Retourner", ("ISBN",), self.retourner, "Retour enregistré.",
+            )
+        self.afficher_page(self.page_emprunts, self.nav_emprunts, "Emprunts et retours")
+
+    def creer_formulaire_pret(self, page, colonne, titre, libelles, action, confirmation):
+        cadre = ctk.CTkFrame(page, fg_color="#f8f9fb", border_width=1, border_color=BORDER)
+        cadre.grid(row=1, column=colonne, sticky="nsew", padx=(0, 8) if colonne == 0 else (8, 0))
+        ctk.CTkLabel(cadre, text=titre, text_color=TEXT,
+                     font=ctk.CTkFont(size=22, weight="bold")).pack(anchor="w", padx=16, pady=12)
+        champs = []
+        for libelle in libelles:
+            ctk.CTkLabel(cadre, text=libelle, text_color=TEXT).pack(anchor="w", padx=16)
+            entree = ctk.CTkEntry(cadre, height=38, border_color=BORDER)
+            entree.pack(fill="x", padx=16, pady=(0, 10))
+            champs.append(entree)
+
+        resultat = ctk.CTkLabel(cadre, text="", wraplength=240)
+
+        def valider(_evenement=None):
+            erreur = action(*(champ.get().strip() for champ in champs))
+            if not erreur:
+                for champ in champs:
+                    champ.delete(0, "end")
+                champs[0].focus_set()
+            resultat.configure(text=erreur or confirmation,
+                               text_color="#a32030" if erreur else "#17603a")
+
+        self.bouton(cadre, titre, command=valider).pack(anchor="w", padx=16, pady=(4, 0))
+        resultat.pack(anchor="w", padx=16, pady=10)
+        for champ in champs:
+            champ.bind("<Return>", valider)
+
+    def index_livre(self, isbn):
+        cle = normaliser_isbn(isbn)
+        if not cle:
+            return None
+        return next((i for i, livre in enumerate(self.livres)
+                     if normaliser_isbn(livre.isbn) == cle), None)
+
+    def emprunter(self, isbn, identifiant):
+        if not isbn or not identifiant:
+            return "Renseigne l’ISBN et l’ID utilisateur."
+        index = self.index_livre(isbn)
+        if index is None:
+            return "Aucun livre ne correspond à cet ISBN."
+        livre = self.livres[index]
+        if not livre.disponible:
+            return "Ce livre est déjà emprunté."
+        for position, utilisateur in enumerate(self.utilisateurs):
+            if utilisateur.identifiant == identifiant:
+                emprunts = utilisateur.emprunts.split(",") if utilisateur.emprunts else []
+                if livre.isbn not in emprunts:
+                    emprunts.append(livre.isbn)
+                    self.utilisateurs[position] = replace(utilisateur, emprunts=",".join(emprunts))
+                    self.utilisateurs_modifies = True
+                self.livres[index] = replace(livre, disponible=False, emprunteur=identifiant)
+                self.modifie = True
+                self.actualiser()
+                return None
+        return "Aucun utilisateur ne correspond à cet ID."
+
+    def retourner(self, isbn):
+        if not isbn:
+            return "Renseigne l’ISBN."
+        index = self.index_livre(isbn)
+        if index is None:
+            return "Aucun livre ne correspond à cet ISBN."
+        livre = self.livres[index]
+        if livre.disponible:
+            return "Ce livre est déjà disponible."
+        for position, utilisateur in enumerate(self.utilisateurs):
+            emprunts = utilisateur.emprunts.split(",")
+            restants = [code for code in emprunts if code != livre.isbn]
+            if restants != emprunts:
+                self.utilisateurs[position] = replace(utilisateur, emprunts=",".join(restants))
+                self.utilisateurs_modifies = True
+        self.livres[index] = replace(livre, disponible=True, emprunteur="")
+        self.modifie = True
+        self.actualiser()
+        return None
 
     def creer_page_utilisateurs(self):
         page = ctk.CTkFrame(self, fg_color="transparent")
@@ -312,9 +426,8 @@ class EcranLivres(ctk.CTk):
             if any(caractere in valeur for valeur in (titre, auteur, isbn)
                    for caractere in "|\r\n"):
                 return "Les champs ne peuvent pas contenir de barre verticale."
-            cle_isbn = isbn.replace("-", "").replace(" ", "").casefold()
-            if any(livre.isbn.replace("-", "").replace(" ", "").casefold() == cle_isbn
-                   for livre in self.livres):
+            cle_isbn = normaliser_isbn(isbn)
+            if any(normaliser_isbn(livre.isbn) == cle_isbn for livre in self.livres):
                 return "Un livre possède déjà cet ISBN."
             self.livres.append(Livre(titre, auteur, isbn, True))
             self.modifie = True
