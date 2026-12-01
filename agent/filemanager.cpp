@@ -35,7 +35,7 @@ bool FileManager::saveBooksToFile(Library& library) {
     }
     
     file.close();
-    return true;
+    return !file.fail();
 }
 
 // Save users to file
@@ -52,7 +52,7 @@ bool FileManager::saveUsersToFile(Library& library) {
     }
     
     file.close();
-    return true;
+    return !file.fail();
 }
 
 // Load books from file

@@ -1,15 +1,25 @@
 cmake_minimum_required(VERSION 3.21)
-project(bibliotheque)
+project(bibliotheque LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
 
 file(GLOB SOURCES "*.cpp")
-add_executable(${PROJECT_NAME} ${SOURCES})
+list(FILTER SOURCES EXCLUDE REGEX "/(main|bindings)[.]cpp$")
+add_library(bibliotheque_core STATIC ${SOURCES})
+set_target_properties(bibliotheque_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_compile_options(bibliotheque_core PRIVATE -Wall -Wextra -Wpedantic)
 
-# Specifie qu'on veut la version C++17 du langage
-set_target_properties(${PROJECT_NAME} PROPERTIES
-    CXX_STANDARD 17
-    CXX_STANDARD_REQUIRED YES
-    CXX_EXTENSIONS NO
-)
-
-# flag pour tous les warnings possible
+add_executable(${PROJECT_NAME} main.cpp)
+target_link_libraries(${PROJECT_NAME} PRIVATE bibliotheque_core)
 target_compile_options(${PROJECT_NAME} PRIVATE -Wall -Wextra -Wpedantic)
+
+option(BIBLIOTHEQUE_PYTHON "Compiler la liaison Python de la bibliotheque" OFF)
+if(BIBLIOTHEQUE_PYTHON)
+    set(PYBIND11_FINDPYTHON ON)
+    find_package(Python 3 REQUIRED COMPONENTS Interpreter Development.Module)
+    find_package(pybind11 CONFIG REQUIRED)
+    pybind11_add_module(bibliotheque_sauvegardes bindings.cpp)
+    target_link_libraries(bibliotheque_sauvegardes PRIVATE bibliotheque_core)
+endif()

@@ -1,11 +1,16 @@
 import argparse
-from dataclasses import dataclass, replace
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from tkinter import messagebox, ttk
 from unicodedata import combining, normalize
 
 import customtkinter as ctk
+
+try:
+    from bibliotheque_sauvegardes import FileManager, Library, Livre, Utilisateur
+except ImportError as erreur:
+    raise SystemExit(
+        f"Module C++ indisponible ({erreur}). Consulte agent/README.md pour le compiler."
+    ) from erreur
 
 
 NAVY = "#20304f"
@@ -15,75 +20,6 @@ TEXT = "#101827"
 BORDER = "#b4becd"
 TOUS = "Tous les livres"
 DISPONIBLES = "Disponibles"
-
-
-@dataclass(frozen=True)
-class Livre:
-    titre: str
-    auteur: str
-    isbn: str
-    disponible: bool
-    emprunteur: str = ""
-
-
-def charger_livres(chemin):
-    livres = []
-    for numero, ligne in enumerate(chemin.read_text(encoding="utf-8-sig").splitlines(), 1):
-        if not ligne.strip():
-            continue
-        champs = ligne.split("|")
-        if len(champs) < 4 or champs[3] not in ("0", "1"):
-            raise ValueError(f"Enregistrement invalide à la ligne {numero} de {chemin}.")
-        titre, auteur, isbn, statut = champs[:4]
-        emprunteur = champs[4] if len(champs) >= 5 else ""
-        livres.append(Livre(titre, auteur, isbn, statut == "1", emprunteur))
-    return livres
-
-
-@dataclass(frozen=True)
-class Utilisateur:
-    nom: str
-    identifiant: str
-    emprunts: str = ""
-
-
-def charger_utilisateurs(chemin):
-    try:
-        lignes = chemin.read_text(encoding="utf-8-sig").splitlines()
-    except FileNotFoundError:
-        return []
-    utilisateurs = []
-    for numero, ligne in enumerate(lignes, 1):
-        if not ligne.strip():
-            continue
-        champs = ligne.split("|")
-        if len(champs) not in (2, 3) or not all(champs[:2]):
-            raise ValueError(f"Enregistrement invalide à la ligne {numero} de {chemin}.")
-        utilisateurs.append(Utilisateur(*champs))
-    return utilisateurs
-
-
-def sauvegarder_livres(chemin, livres):
-    lignes = (
-        f"{livre.titre}|{livre.auteur}|{livre.isbn}|{int(livre.disponible)}|{livre.emprunteur}"
-        for livre in livres
-    )
-    sauvegarder_lignes(chemin, lignes)
-
-
-def sauvegarder_lignes(chemin, lignes):
-    temporaire = None
-    try:
-        with NamedTemporaryFile(
-            mode="w", encoding="utf-8", newline="\n", dir=chemin.parent, delete=False
-        ) as fichier:
-            temporaire = Path(fichier.name)
-            for ligne in lignes:
-                fichier.write(ligne + "\n")
-        temporaire.replace(chemin)
-    finally:
-        if temporaire is not None:
-            temporaire.unlink(missing_ok=True)
 
 
 def normaliser(texte):
@@ -97,30 +33,28 @@ def normaliser_isbn(isbn):
     return isbn.replace("-", "").replace(" ", "").casefold()
 
 
-def filtrer_livres(livres, champ, recherche, disponibles):
+def filtrer_livres(livres, champ, recherche):
     terme = normaliser(recherche.strip())
     return [
         livre for livre in livres
-        if (livre.disponible or not disponibles)
-        and terme in normaliser(livre.titre if champ == "Titre" else livre.auteur)
+        if terme in normaliser(livre.titre if champ == "Titre" else livre.auteur)
     ]
 
 
 class EcranLivres(ctk.CTk):
-    def __init__(self, livres, chemin):
+    def __init__(self, bibliotheque, gestionnaire, chemin):
         super().__init__(fg_color="#edf0f5")
         self.title("Bibliothèque personnelle — Livres")
         self.geometry("1150x700")
         self.minsize(850, 480)
-        self.livres = livres
+        self.bibliotheque = bibliotheque
+        self.gestionnaire = gestionnaire
         self.chemin = chemin
         self.modifie = False
-        self.utilisateurs_modifies = False
-        self.chemin_utilisateurs = chemin.with_name("users.txt")
         self.page_utilisateurs = None
         self.page_emprunts = None
         self.page_statistiques = None
-        self.utilisateurs = None
+        self.page_sauvegardes = None
         self.colonne_tri = None
         self.tri_descendant = False
         self.lignes = {}
@@ -204,20 +138,23 @@ class EcranLivres(ctk.CTk):
             command=self.afficher_statistiques,
         )
         self.nav_statistiques.pack(fill="x", padx=8, pady=4)
-        self.bouton(navigation, "Sauvegardes", fg_color="#303e58", anchor="w",
-                    state="disabled").pack(fill="x", padx=8, pady=4)
+        self.nav_sauvegardes = self.bouton(
+            navigation, "Sauvegardes", fg_color="#303e58", anchor="w",
+            command=self.afficher_sauvegardes,
+        )
+        self.nav_sauvegardes.pack(fill="x", padx=8, pady=4)
         self.bouton(navigation, "Quitter", command=self.quitter, fg_color="#394760",
                     anchor="w").pack(side="bottom", fill="x", padx=8, pady=16)
 
     def afficher_page(self, page, bouton, titre):
         for cadre in (self.page_livres, self.page_utilisateurs, self.page_emprunts,
-                       self.page_statistiques):
+                       self.page_statistiques, self.page_sauvegardes):
             if cadre is not None and cadre is not page:
                 cadre.grid_remove()
         page.grid(row=0, column=1, sticky="nsew", padx=18, pady=22)
         self.title(f"Bibliothèque personnelle — {titre}")
         for navigation in (self.nav_livres, self.nav_utilisateurs, self.nav_emprunts,
-                            self.nav_statistiques):
+                            self.nav_statistiques, self.nav_sauvegardes):
             navigation.configure(fg_color=ACTIVE if navigation is bouton else "#303e58")
 
     def afficher_livres(self):
@@ -225,32 +162,73 @@ class EcranLivres(ctk.CTk):
             self.reinitialiser()
         self.afficher_page(self.page_livres, self.nav_livres, "Livres")
 
-    def initialiser_utilisateurs(self):
-        if self.utilisateurs is None:
-            try:
-                self.utilisateurs = charger_utilisateurs(self.chemin_utilisateurs)
-            except (OSError, ValueError) as erreur:
-                messagebox.showerror("Utilisateurs indisponibles", str(erreur), parent=self)
-                return False
-        return True
-
     def afficher_utilisateurs(self):
-        if not self.initialiser_utilisateurs():
-            return
         if self.page_utilisateurs is None:
             self.creer_page_utilisateurs()
         self.afficher_page(self.page_utilisateurs, self.nav_utilisateurs, "Utilisateurs")
 
-    def afficher_statistiques(self):
-        if not self.initialiser_utilisateurs():
+    def afficher_sauvegardes(self):
+        if self.page_sauvegardes is None:
+            page = ctk.CTkFrame(self, fg_color="transparent")
+            self.page_sauvegardes = page
+            page.grid_columnconfigure(0, weight=1)
+            ctk.CTkLabel(
+                page, text="Sauvegardes", text_color=TEXT,
+                font=ctk.CTkFont(size=38, weight="bold"),
+            ).grid(row=0, column=0, sticky="w", pady=(0, 22))
+
+            panneau = ctk.CTkFrame(page, fg_color="#f8f9fb", border_width=1, border_color=BORDER)
+            panneau.grid(row=1, column=0, sticky="ew")
+            self.bouton(
+                panneau, "Sauvegarder les données", command=self.sauvegarder_donnees,
+            ).grid(row=0, column=0, padx=16, pady=16)
+            self.bouton(
+                panneau, "Créer une sauvegarde", command=self.creer_sauvegarde,
+            ).grid(row=0, column=1, padx=(0, 16), pady=16)
+            self.resultat_sauvegarde = ctk.CTkLabel(panneau, text="", wraplength=500, justify="left")
+            self.resultat_sauvegarde.grid(row=1, column=0, columnspan=2, sticky="w",
+                                         padx=16, pady=(0, 12))
+
+        self.afficher_page(self.page_sauvegardes, self.nav_sauvegardes, "Sauvegardes")
+
+    def afficher_resultat_sauvegarde(self, texte, erreur=False):
+        self.resultat_sauvegarde.configure(text=texte, text_color="#a32030" if erreur else "#17603a")
+
+    def enregistrer(self):
+        if not self.gestionnaire.saveLibraryData(self.bibliotheque):
+            raise RuntimeError("Vérifie que le dossier de données est accessible en écriture.")
+        self.modifie = False
+
+    def sauvegarder_donnees(self):
+        try:
+            self.enregistrer()
+        except (OSError, RuntimeError) as erreur:
+            self.afficher_resultat_sauvegarde(f"Échec de l’enregistrement. {erreur}", erreur=True)
+            return
+        self.afficher_resultat_sauvegarde("Données enregistrées.")
+
+    def creer_sauvegarde(self):
+        try:
+            chemins = (self.chemin, self.chemin.with_name("users.txt"))
+            if not any(chemin.is_file() for chemin in chemins):
+                raise RuntimeError("Aucun fichier de données enregistré.")
+            self.gestionnaire.createBackup()
+        except (OSError, RuntimeError) as erreur:
+            self.afficher_resultat_sauvegarde(f"Échec de la création de la sauvegarde. {erreur}", erreur=True)
             return
 
+        self.afficher_resultat_sauvegarde("Copie de sauvegarde créée.")
+
+    def afficher_statistiques(self):
         if self.page_statistiques is None:
             self.creer_page_statistiques()
 
-        total_livres = len(self.livres)
-        disponibles = sum(livre.disponible for livre in self.livres)
-        valeurs = (total_livres, disponibles, total_livres - disponibles, len(self.utilisateurs))
+        valeurs = (
+            self.bibliotheque.getTotalBooks(),
+            self.bibliotheque.getAvailableBookCount(),
+            self.bibliotheque.getCheckedOutBookCount(),
+            len(self.bibliotheque.getAllUsers()),
+        )
         for compteur, valeur in zip(self.compteurs_statistiques, valeurs):
             compteur.configure(text=str(valeur))
 
@@ -282,8 +260,6 @@ class EcranLivres(ctk.CTk):
             self.compteurs_statistiques.append(compteur)
 
     def afficher_emprunts(self):
-        if not self.initialiser_utilisateurs():
-            return
         if self.page_emprunts is None:
             page = ctk.CTkFrame(self, fg_color="transparent")
             self.page_emprunts = page
@@ -329,54 +305,40 @@ class EcranLivres(ctk.CTk):
         for champ in champs:
             champ.bind("<Return>", valider)
 
-    def index_livre(self, isbn):
+    def trouver_livre(self, isbn):
         cle = normaliser_isbn(isbn)
         if not cle:
             return None
-        return next((i for i, livre in enumerate(self.livres)
+        return next((livre for livre in self.bibliotheque.getAllBooks()
                      if normaliser_isbn(livre.isbn) == cle), None)
 
     def emprunter(self, isbn, identifiant):
         if not isbn or not identifiant:
             return "Renseigne l’ISBN et l’ID utilisateur."
-        index = self.index_livre(isbn)
-        if index is None:
+        livre = self.trouver_livre(isbn)
+        if livre is None:
             return "Aucun livre ne correspond à cet ISBN."
-        livre = self.livres[index]
         if not livre.disponible:
             return "Ce livre est déjà emprunté."
-        for position, utilisateur in enumerate(self.utilisateurs):
-            if utilisateur.identifiant == identifiant:
-                emprunts = utilisateur.emprunts.split(",") if utilisateur.emprunts else []
-                if livre.isbn not in emprunts:
-                    emprunts.append(livre.isbn)
-                    self.utilisateurs[position] = replace(utilisateur, emprunts=",".join(emprunts))
-                    self.utilisateurs_modifies = True
-                self.livres[index] = replace(livre, disponible=False, emprunteur=identifiant)
-                self.modifie = True
-                self.actualiser()
-                return None
-        return "Aucun utilisateur ne correspond à cet ID."
+        if not self.bibliotheque.hasUser(identifiant):
+            return "Aucun utilisateur ne correspond à cet ID."
+        if not self.bibliotheque.checkOutBook(livre.isbn, identifiant):
+            return "Impossible d’emprunter ce livre."
+        self.modifie = True
+        self.actualiser()
+        return None
 
     def retourner(self, isbn):
         if not isbn:
             return "Renseigne l’ISBN."
-        index = self.index_livre(isbn)
-        if index is None:
+        livre = self.trouver_livre(isbn)
+        if livre is None:
             return "Aucun livre ne correspond à cet ISBN."
-        livre = self.livres[index]
-        if livre.disponible:
-            return "Ce livre est déjà disponible."
-        for position, utilisateur in enumerate(self.utilisateurs):
-            emprunts = utilisateur.emprunts.split(",")
-            restants = [code for code in emprunts if code != livre.isbn]
-            if restants != emprunts:
-                self.utilisateurs[position] = replace(utilisateur, emprunts=",".join(restants))
-                self.utilisateurs_modifies = True
-        self.livres[index] = replace(livre, disponible=True, emprunteur="")
-        self.modifie = True
-        self.actualiser()
-        return None
+        if not livre.disponible and self.bibliotheque.returnBook(livre.isbn):
+            self.modifie = True
+            self.actualiser()
+            return None
+        return "Ce livre est déjà disponible."
 
     def creer_page_utilisateurs(self):
         page = ctk.CTkFrame(self, fg_color="transparent")
@@ -398,7 +360,7 @@ class EcranLivres(ctk.CTk):
     def actualiser_utilisateurs(self):
         tableau = self.tableau_utilisateurs
         tableau.delete(*tableau.get_children())
-        for utilisateur in self.utilisateurs:
+        for utilisateur in self.bibliotheque.getAllUsers():
             tableau.insert("", "end", values=(utilisateur.nom, utilisateur.identifiant))
 
     def ouvrir_ajout_utilisateur(self):
@@ -407,10 +369,10 @@ class EcranLivres(ctk.CTk):
                 return "Renseigne le nom et l’ID utilisateur."
             if any(caractere in nom or caractere in identifiant for caractere in "|\r\n"):
                 return "Les champs ne peuvent contenir ni barre verticale ni saut de ligne."
-            if any(utilisateur.identifiant == identifiant for utilisateur in self.utilisateurs):
+            if self.bibliotheque.hasUser(identifiant):
                 return "Cet ID utilisateur existe déjà."
-            self.utilisateurs.append(Utilisateur(nom, identifiant))
-            self.utilisateurs_modifies = True
+            self.bibliotheque.addUser(Utilisateur(nom, identifiant))
+            self.modifie = True
             self.actualiser_utilisateurs()
             self.tableau_utilisateurs.yview_moveto(1)
             return None
@@ -473,10 +435,11 @@ class EcranLivres(ctk.CTk):
             if any(caractere in valeur for valeur in (titre, auteur, isbn)
                    for caractere in "|\r\n"):
                 return "Les champs ne peuvent pas contenir de barre verticale."
-            cle_isbn = normaliser_isbn(isbn)
-            if any(normaliser_isbn(livre.isbn) == cle_isbn for livre in self.livres):
+            if not normaliser_isbn(isbn):
+                return "Renseigne un ISBN valide."
+            if self.trouver_livre(isbn) is not None:
                 return "Un livre possède déjà cet ISBN."
-            self.livres.append(Livre(titre, auteur, isbn, True))
+            self.bibliotheque.addBook(Livre(titre, auteur, isbn))
             self.modifie = True
             self.reinitialiser()
             return None
@@ -534,25 +497,22 @@ class EcranLivres(ctk.CTk):
             f"Supprimer « {livre.titre} » du catalogue ?",
             parent=self,
         ):
-            self.livres = [notice for notice in self.livres if notice is not livre]
+            correspondances = [
+                notice for notice in self.bibliotheque.getAllBooks() if notice.isbn == livre.isbn
+            ]
+            if len(correspondances) != 1 or not self.bibliotheque.removeBook(livre.isbn):
+                messagebox.showerror("Suppression impossible", "Vérifie l’ISBN du livre.", parent=self)
+                return
             self.modifie = True
             self.actualiser()
 
     def quitter(self):
-        try:
-            if self.modifie:
-                sauvegarder_livres(self.chemin, self.livres)
-                self.modifie = False
-            if self.utilisateurs_modifies:
-                lignes = (
-                    f"{utilisateur.nom}|{utilisateur.identifiant}|{utilisateur.emprunts}"
-                    for utilisateur in self.utilisateurs
-                )
-                sauvegarder_lignes(self.chemin_utilisateurs, lignes)
-                self.utilisateurs_modifies = False
-        except OSError as erreur:
-            messagebox.showerror("Sauvegarde impossible", str(erreur), parent=self)
-            return
+        if self.modifie:
+            try:
+                self.enregistrer()
+            except (OSError, RuntimeError) as erreur:
+                messagebox.showerror("Sauvegarde impossible", str(erreur), parent=self)
+                return
         self.destroy()
 
     def trier(self, colonne):
@@ -575,7 +535,11 @@ class EcranLivres(ctk.CTk):
 
     def actualiser(self, _valeur=None):
         champ, texte = self.recherche
-        livres = filtrer_livres(self.livres, champ, texte, self.filtre.get() == DISPONIBLES)
+        if self.filtre.get() == DISPONIBLES:
+            catalogue = self.bibliotheque.getAvailableBooks()
+        else:
+            catalogue = self.bibliotheque.getAllBooks()
+        livres = filtrer_livres(catalogue, champ, texte)
         if self.colonne_tri:
             livres.sort(
                 key=lambda livre: normaliser(livre.titre if self.colonne_tri == "Titre" else livre.auteur),
@@ -602,16 +566,14 @@ def main():
                         help="répertoire contenant books.txt")
     args = parser.parse_args()
     ctk.set_appearance_mode("light")
+    if not args.data_dir.is_dir():
+        parser.error(f"Le répertoire {args.data_dir} n’existe pas.")
     chemin = args.data_dir / "books.txt"
-    try:
-        livres = charger_livres(chemin)
-    except (OSError, ValueError) as erreur:
-        fenetre = ctk.CTk()
-        fenetre.withdraw()
-        messagebox.showerror("Catalogue indisponible", str(erreur), parent=fenetre)
-        fenetre.destroy()
-        return 1
-    EcranLivres(livres, chemin).mainloop()
+    chemin_utilisateurs = args.data_dir / "users.txt"
+    bibliotheque = Library()
+    gestionnaire = FileManager(str(chemin), str(chemin_utilisateurs))
+    gestionnaire.loadLibraryData(bibliotheque)
+    EcranLivres(bibliotheque, gestionnaire, chemin).mainloop()
     return 0
 
 
